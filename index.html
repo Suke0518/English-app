@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI英訳チェッカー</title>
+    <style>
+        body { font-family: "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 1rem; line-height: 1.6; color: #333; background-color: #f0f2f5; }
+        h1 { font-size: 1.5rem; text-align: center; margin-bottom: 1.5rem; color: #007bff; }
+        section { border: 1px solid #ddd; padding: 1rem; border-radius: 8px; background: #f9f9f9; }
+        label { display: block; margin-top: 1rem; font-weight: bold; }
+        .header-actions { display: flex; justify-content: flex-end; margin-bottom: 0.5rem; }
+        .settings-btn { background: #6c757d; font-size: 0.8rem; padding: 0.4rem 0.8rem; border-radius: 4px; border: none; color: white; cursor: pointer; }
+        input, textarea { width: 100%; padding: 0.8rem; margin-top: 0.2rem; box-sizing: border-box; border: 1px solid #ccc; border-radius: 8px; font-size: 1rem; background: #fff; }
+        button { width: 100%; margin-top: 1rem; padding: 0.9rem; background: #007bff; color: white; border: none; border-radius: 8px; cursor: pointer; font-size: 1rem; font-weight: bold; transition: opacity 0.2s; }
+        @media (min-width: 600px) { button { width: auto; min-width: 150px; } }
+        button:active { opacity: 0.7; }
+        button:disabled { background: #ccc; }
+        #result { margin-top: 1.5rem; padding: 1rem; border-radius: 8px; display: none; word-wrap: break-word; font-size: 1rem; }
+        .correct { background: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
+        .incorrect { background: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
+        #incorrectListSection { margin-top: 2rem; border-top: 2px solid #eee; padding-top: 1rem; }
+        #incorrectList { padding-left: 1.2rem; font-size: 0.9rem; }
+        #clearListBtn { background: #6c757d; font-size: 0.8rem; padding: 0.4rem 0.8rem; margin-top: 0.5rem; }
+        .incorrect-item { display: flex; justify-content: space-between; align-items: center; background: #fff; margin-bottom: 8px; padding: 8px; border-radius: 4px; border-left: 4px solid #dc3545; }
+        .solve-item-btn { width: auto; margin-top: 0; padding: 4px 12px; font-size: 0.8rem; background: #28a745; }
+        #micBtn { background: #6f42c1; margin-top: 0.5rem; }
+        #micBtn.listening { background: #dc3545; animation: pulse 1.5s infinite; }
+        
+        /* PC等、広い画面での調整 */
+        @media (min-width: 600px) {
+            section { padding: 2rem; }
+        }
+
+        @keyframes pulse {
+            0% { opacity: 1; }
+            50% { opacity: 0.6; }
+            100% { opacity: 1; }
+        }
+    </style>
+</head>
+<body>
+    <h1>AI英訳チェッカー</h1>
+    
+    <section id="apiKeySection" style="display: none; margin-bottom: 1rem;">
+        <label>Gemini API Key を入力してください:</label>
+        <input type="password" id="apiKeyInput" placeholder="AIza...">
+        <button id="saveApiKeyBtn">APIキーを保存して開始</button>
+        <p style="font-size: 0.8rem; color: #666; margin-top: 0.5rem;">
+            ※キーはブラウザの localStorage にのみ保存されます。<br>
+            <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener">Google AI Studio でキーを取得</a>
+        </p>
+    </section>
+
+    <div id="mainApp" style="display: none;">
+        <div class="header-actions">
+            <button id="showSettingsBtn" class="settings-btn">⚙ APIキー変更</button>
+        </div>
+        <section>
+            <label>英訳対象の日本語:</label>
+            <input type="text" id="japaneseSentence" readonly>
+
+            <label>あなたの英訳:</label>
+            <textarea id="englishTranslation" rows="3" placeholder="ここに英文を入力してください"></textarea>
+            <button id="micBtn">🎤 音声入力（英語）</button>
+
+            <button id="checkBtn">判定する</button>
+        </section>
+
+        <div id="result"></div>
+
+        <section id="incorrectListSection" style="display: none;">
+            <h3>間違えた問題リスト</h3>
+            <ul id="incorrectList"></ul>
+            <button id="clearListBtn">リストをリセット</button>
+        </section>
+    </div>
+
+    <script type="importmap">
+    {
+      "imports": {
+        "@google/generative-ai": "https://esm.run/@google/generative-ai@0.21.0"
+      }
+    }
+    </script>
+
+    <script type="module">
+        import { GoogleGenerativeAI } from "@google/generative-ai";
+
+        let genAI = null;
+        const STORAGE_KEY_API = 'gemini_api_key';
+
+        const apiKeySection = document.getElementById('apiKeySection');
+        const mainApp = document.getElementById('mainApp');
+        const apiKeyInput = document.getElementById('apiKeyInput');
+        const saveApiKeyBtn = document.getElementById('saveApiKeyBtn');
+
+        const checkBtn = document.getElementById('checkBtn');
+        const micBtn = document.getElementById('micBtn');
+        const resultDiv = document.getElementById('result');
+        let isReviewMode = false; // 復習モードかどうか
+
+        // 問題のリスト
+        const questions = [
+            "一番近い駅はどこですか？",
+            "お会計をお願いします。",
+            "これを試着してもいいですか？",
+            "クレジットカードは使えますか？",
+            "写真を撮ってもらえますか？",
+            "メニューをください。",
+            "ここへはどう行けばいいですか？",
+            "おすすめの料理は何ですか？",
+            "チェックインをお願いします。",
+            "Wi-Fiのパスワードを教えてください。",
+            "タクシーを呼んでいただけますか？",
+            "袋はいりません。",
+            "これはいくらですか？",
+            "予約をしたいのですが。",
+            "英語のメニューはありますか？",
+            "トイレはどこですか？",
+            "パスポートをなくしました。",
+            "ゆっくり話していただけますか？",
+            "もう一度言っていただけますか？",
+            "アレルギーがあります。",
+            "少し安くしてもらえませんか？",
+            "出口はどちらですか？"
+        ];
+
+        // 次の問題をAIで生成してセットする関数
+        async function setNextQuestion() {
+            const japaneseInput = document.getElementById('japaneseSentence');
+            const englishInput = document.getElementById('englishTranslation');
+
+            if (!genAI) {
+                japaneseInput.value = "APIキーを設定してください";
+                return;
+            }
+
+            const storageKey = 'incorrect_questions';
+            const list = JSON.parse(localStorage.getItem(storageKey) || '[]');
+
+            // 復習モード継続中で、まだ間違えた問題が残っている場合
+            if (isReviewMode && list.length > 0) {
+                japaneseInput.value = list[0];
+                englishInput.value = '';
+                return;
+            }
+
+            isReviewMode = false; // 通常モードへ（リストが空の場合を含む）
+            japaneseInput.value = "問題を生成中...";
+            englishInput.value = '';
+
+            try {
+                const model = genAI.getGenerativeModel({
+                    model: "gemini-3.1-flash-lite-preview",
+                    generationConfig: {
+                        responseMimeType: "application/json",
+                        responseSchema: {
+                            type: "object",
+                            properties: {
+                                sentence: { type: "string", description: "A short Japanese sentence for translation." }
+                            },
+                            required: ["sentence"]
+                        }
+                    }
+                });
+
+                const prompt = "日常会話や旅行で役立つ、英訳の練習に適した短くて自然な日本語の文章を1つ作成してください。";
+                const result = await model.generateContent(prompt);
+                const data = JSON.parse(result.response.text());
+                japaneseInput.value = data.sentence;
+            } catch (error) {
+                console.error("Question Generation Error:", error);
+                // AI生成に失敗した場合は既存のリストからフォールバック
+                const next = questions[Math.floor(Math.random() * questions.length)];
+                japaneseInput.value = next;
+            }
+        }
+
+        // 間違えた問題をローカルストレージから削除する関数
+        function removeIncorrectQuestion(question) {
+            const storageKey = 'incorrect_questions';
+            let list = JSON.parse(localStorage.getItem(storageKey) || '[]');
+            list = list.filter(item => item !== question);
+            localStorage.setItem(storageKey, JSON.stringify(list));
+            updateIncorrectListUI();
+        }
+
+        // 間違えた問題をローカルストレージに保存する関数
+        function saveIncorrectQuestion(question) {
+            const storageKey = 'incorrect_questions';
+            let list = JSON.parse(localStorage.getItem(storageKey) || '[]');
+            if (!list.includes(question)) {
+                list.push(question);
+                localStorage.setItem(storageKey, JSON.stringify(list));
+                updateIncorrectListUI();
+            }
+        }
+
+        // 間違えた問題リストをUIに表示する関数
+        function updateIncorrectListUI() {
+            const storageKey = 'incorrect_questions';
+            const list = JSON.parse(localStorage.getItem(storageKey) || '[]');
+            const section = document.getElementById('incorrectListSection');
+            const ul = document.getElementById('incorrectList');
+
+            if (list.length === 0) {
+                section.style.display = 'none';
+                return;
+            }
+
+            section.style.display = 'block';
+            ul.innerHTML = '';
+            list.forEach(item => {
+                const li = document.createElement('div');
+                li.className = 'incorrect-item';
+                
+                const text = document.createElement('span');
+                text.textContent = item;
+
+                const solveBtn = document.createElement('button');
+                solveBtn.textContent = '解き直す';
+                solveBtn.className = 'solve-item-btn';
+                solveBtn.onclick = () => {
+                    document.getElementById('japaneseSentence').value = item;
+                    document.getElementById('englishTranslation').value = '';
+                    document.getElementById('englishTranslation').focus();
+                    isReviewMode = true;
+                    resultDiv.style.display = 'none';
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                };
+
+                li.appendChild(text);
+                li.appendChild(solveBtn);
+                ul.appendChild(li);
+            });
+        }
+
+        // アプリの初期化: ローカルストレージからAPIキーを読み込む
+        function initApp() {
+            const savedKey = localStorage.getItem(STORAGE_KEY_API);
+            if (savedKey) {
+                genAI = new GoogleGenerativeAI(savedKey);
+                apiKeySection.style.display = 'none';
+                mainApp.style.display = 'block';
+                // まだ問題が表示されていない場合のみ次へ
+                const currentText = document.getElementById('japaneseSentence').value;
+                if (!currentText || currentText === "APIキーを設定してください" || currentText === "問題を生成中...") {
+                    setNextQuestion();
+                }
+            } else {
+                apiKeySection.style.display = 'block';
+                mainApp.style.display = 'none';
+            }
+        }
+
+        // APIキー保存ボタンのイベント
+        saveApiKeyBtn.addEventListener('click', () => {
+            const key = apiKeyInput.value.trim();
+            if (key) {
+                localStorage.setItem(STORAGE_KEY_API, key);
+                initApp();
+            } else {
+                alert("APIキーを入力してください。");
+            }
+        });
+
+        // APIキー変更ボタンのイベント
+        document.getElementById('showSettingsBtn').addEventListener('click', () => {
+            apiKeySection.style.display = apiKeySection.style.display === 'none' ? 'block' : 'none';
+            apiKeyInput.value = localStorage.getItem(STORAGE_KEY_API) || '';
+        });
+
+        initApp();
+        updateIncorrectListUI();
+
+        // 音声認識の設定
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (SpeechRecognition) {
+            const recognition = new SpeechRecognition();
+            recognition.lang = 'en-US';
+            recognition.interimResults = false;
+            recognition.continuous = false;
+
+            let isListening = false;
+
+            micBtn.addEventListener('click', () => {
+                if (isListening) {
+                    recognition.stop();
+                } else {
+                    recognition.start();
+                }
+            });
+
+            recognition.onstart = () => {
+                isListening = true;
+                micBtn.classList.add('listening');
+                micBtn.textContent = '停止して入力';
+            };
+
+            recognition.onresult = (event) => {
+                const transcript = event.results[0][0].transcript;
+                document.getElementById('englishTranslation').value = transcript;
+            };
+
+            recognition.onerror = () => {
+                isListening = false;
+                micBtn.classList.remove('listening');
+                micBtn.textContent = '🎤 音声入力（英語）';
+            };
+
+            recognition.onend = () => {
+                isListening = false;
+                micBtn.classList.remove('listening');
+                micBtn.textContent = '🎤 音声入力（英語）';
+            };
+        } else {
+            micBtn.style.display = 'none'; // 未対応ブラウザではボタンを隠す
+        }
+
+        checkBtn.addEventListener('click', async () => {
+            const japaneseSentence = document.getElementById('japaneseSentence').value;
+            const englishTranslation = document.getElementById('englishTranslation').value;
+
+            // 問題生成中の場合は処理しない
+            if (japaneseSentence === "問題を生成中...") {
+                return;
+            }
+
+            // 入力チェック
+            if (!japaneseSentence.trim() || !englishTranslation.trim()) {
+                alert("日本語の文章と英訳の両方を入力してください。");
+                return;
+            }
+
+            if (!genAI) {
+                alert("APIキーが設定されていません。");
+                return;
+            }
+
+            checkBtn.disabled = true;
+            checkBtn.textContent = '判定中...';
+            resultDiv.style.display = 'none';
+
+            try {
+                const model = genAI.getGenerativeModel({
+                    model: "gemini-3.1-flash-lite-preview",
+                    generationConfig: {
+                        responseMimeType: "application/json",
+                        responseSchema: {
+                            type: "object",
+                            properties: {
+                                isCorrect: { type: "boolean", description: "Whether the translation is correct or not." },
+                                feedback: { type: "string", description: "Brief advice or corrections in Japanese." },
+                            },
+                            required: ["isCorrect", "feedback"],
+                        },
+                    },
+                });
+
+                const prompt = `日本語の文章: "${japaneseSentence}" / あなたの英訳: "${englishTranslation}"。この英訳が日本語の文章の意味を正確に捉えているか、文法的に適切かなどを考慮して判定し、isCorrect: true か false を設定してください。また、改善点や評価に関する日本語の短い助言をfeedbackとしてください。`;
+                const result = await model.generateContent(prompt);
+                const text = result.response.text();
+
+                // responseMimeType: "application/json" を使用しているため、直接パース可能
+                const response = JSON.parse(text);
+                console.log("API Response:", response);
+
+                resultDiv.style.display = 'block';
+                resultDiv.className = response.isCorrect ? 'correct' : 'incorrect';
+                resultDiv.innerHTML = `<strong>${response.isCorrect ? '✅ 正解' : '❌ 不正解'}</strong><br>${response.feedback}`;
+
+                if (!response.isCorrect) {
+                    saveIncorrectQuestion(japaneseSentence);
+                } else if (isReviewMode) {
+                    // 復習モードで正解した場合はリストから削除
+                    removeIncorrectQuestion(japaneseSentence);
+                }
+
+                // 正解した場合は3秒後に次の問題へ
+                if (response.isCorrect) {
+                    setTimeout(setNextQuestion, 3000);
+                }
+
+            } catch (error) {
+                console.error("Gemini API Error:", error);
+                let errorMessage = '判定に失敗しました。\n';
+
+                if (window.location.protocol === 'file:') {
+                    errorMessage += '【重要】ファイルを直接ブラウザで開いているため、エラーが発生している可能性があります。VS CodeのLive Serverなどを使用してください。\n';
+                }
+                
+                if (error.message.includes('404') || error.message.includes('not found')) {
+                    errorMessage += '【原因】モデルが見つかりません(404)。\n考えられる理由:\n1. Google Cloud Consoleで「Generative Language API」が有効になっていない。\n2. 選択したモデルが現在のリージョンで利用できない。';
+                } else if (error.message.includes('403')) {
+                    errorMessage += '【原因】403 Forbidden\n利用地域制限またはキーの権限エラーです。';
+                } else if (error.message.includes('API_KEY_INVALID')) {
+                    errorMessage += '【原因】APIキーが間違っています。';
+                } else if (error instanceof SyntaxError) {
+                    errorMessage += 'AIの回答データが壊れていました。もう一度お試しください。';
+                } else {
+                    errorMessage += '詳細: ' + error.message;
+                }
+                alert(errorMessage);
+            } finally {
+                checkBtn.disabled = false;
+                checkBtn.textContent = '判定する';
+            }
+        });
+
+        // リストのリセット機能
+        document.getElementById('clearListBtn').addEventListener('click', () => {
+            if (confirm('間違えた問題のリストを削除しますか？')) {
+                localStorage.removeItem('incorrect_questions');
+                updateIncorrectListUI();
+            }
+        });
+    </script>
+</body>
+</html>
